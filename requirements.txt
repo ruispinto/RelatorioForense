@@ -1,0 +1,30 @@
+# Dependências Python do relatorio_forense.py
+# Instalação:  pip install -r requirements.txt
+#
+# Este ficheiro não fixa versões. Depois de validar a aplicação, gere o ficheiro
+# com as versões exactas e guarde-o junto do relatório:
+#     pip freeze > requirements-validado.txt
+
+# --- Leitura da imagem e do sistema de ficheiros ---
+libewf-python        # imagens E01 (em Windows pode exigir o Visual C++ Build Tools)
+pytsk3               # The Sleuth Kit: partições, ficheiros, NTFS/FAT
+
+# --- Relatório ---
+python-docx          # gerar o .docx
+
+# --- Artefactos do Windows ---
+regipy               # colmeias do Registo (SOFTWARE, SYSTEM, SAM)
+evtx                 # registos de eventos (.evtx)
+
+# --- Ficheiros protegidos e conteúdo (URLs e e-mails) ---
+msoffcrypto-tool     # documentos Office cifrados
+cryptography         # necessária à leitura de PDF cifrados (AES)
+pypdf                # PDF: protecção e extracção de texto
+py7zr                # arquivos 7z
+rarfile              # arquivos RAR (só listagem; ver LEIA-ME.txt)
+striprtf             # texto de ficheiros RTF
+extract-msg          # mensagens Outlook (.msg)
+
+# --- Tipo MIME ---
+python-magic-bin; sys_platform == "win32"      # inclui o libmagic para Windows
+python-magic; sys_platform != "win32"          # em Linux/macOS exige o libmagic do sistema
