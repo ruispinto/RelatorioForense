@@ -81,3 +81,9 @@ ficheiro photorec.log, dentro da pasta carving_*).
     python relatorio_forense.py imagem.E01 --examinador "Nome" --caso "REF-001"
     Opções: --carving (recupera ficheiros com o PhotoRec)
             --pesquisa-imagem (URLs e e-mails em todo o volume; lenta)
+
+
+
+======================================================
+Relatório Forense (v1.00-20261221) - © Rui Pinto 2026
+

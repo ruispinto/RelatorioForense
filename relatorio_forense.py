@@ -8,9 +8,9 @@ carving = processo de extracção de ficheiros e pastas, incluindo os eliminados
 examinador = nome do examinador que está a criar o relatório e a validar os dados
 caso = nome/número do caso referente à imagem analisada
 
-Dependências: pip install libewf-python pytsk3 python-docx regipy evtx msoffcrypto-tool pypdf py7zr rarfile python-magic magic-bin
+Dependências: ler LEIA-ME.txt
 
-Para poder verificar imagens, tem de instalar o PhotoRec (www)
+© Rui Pinto 2026 - versão 1.00-20261221 (release)
 """
 import argparse, csv, glob, hashlib, io, json, os, platform, re, shutil, sqlite3, subprocess, sys, tempfile, time, unicodedata
 from collections import Counter
@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from importlib import metadata
 from contextlib import contextmanager
 
+print("\nRelatório Forense (v1.00-20261221) - © Rui Pinto 2026\n")
 try:
     import magic, mimetypes
     import pyewf, pytsk3
@@ -101,7 +102,6 @@ def verificar_integridade(manipulador):
         for resumo in calculados.values():
             resumo.update(dados)
         lidos += len(dados)
-        #print(f"\r  Verificação de integridade: {lidos * 100 // total}%", end="")
         barra_progresso("Integridade", lidos, total)
     print()
     try:
