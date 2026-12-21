@@ -10,7 +10,7 @@ caso = nome/número do caso referente à imagem analisada
 
 Dependências: ler LEIA-ME.txt
 
-© Rui Pinto 2026 - versão 1.00-20261221 (release)
+© Rui Pinto 2026
 """
 import argparse, csv, glob, hashlib, io, json, os, platform, re, shutil, sqlite3, subprocess, sys, tempfile, time, unicodedata
 from collections import Counter
@@ -18,7 +18,24 @@ from datetime import datetime, timedelta, timezone
 from importlib import metadata
 from contextlib import contextmanager
 
-print("\nRelatório Forense (v1.00-20261221) - © Rui Pinto 2026\n")
+BLOCO = 4 * 1024 * 1024          # tamanho de leitura (4 MiB)
+LIMITE_LINHAS = 200              # linhas máximas por tabela no relatório
+LIMITE_HASH = 100 * 1024 * 1024  # não calcular hash de ficheiros maiores
+ASSINATURAS = {".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".png": b"\x89PNG",
+               ".gif": b"GIF8", ".pdf": b"%PDF", ".zip": b"PK", ".docx": b"PK",
+               ".xlsx": b"PK", ".exe": b"MZ", ".dll": b"MZ"}
+EXECUTAVEIS = {".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr", ".msi"}
+CARIMBO = datetime.now().strftime("%Y%m%d_%H%M%S")
+VERSAO = "v1.00-20261221"
+COPYRIGHT = "© Rui Pinto 2026"
+UNIDADE_DATAS = "UTC"  # alterada para cada volume FAT/exFAT
+OPCOES = {}  # opções da linha de comando, partilhadas pelas funções
+EXTENSOES_METADADOS = {".jpg", ".jpeg", ".png", ".tif", ".heic", ".gif", ".pdf", ".doc", ".docx",
+                       ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".mp3", ".mp4", ".mov", ".avi",
+                       ".exe", ".dll", ".lnk", ".eml", ".msg", ".zip"}
+FALHAS = Counter()  # número de falhas por passo da análise
+
+print(f"\nRelatório Forense ({VERSAO}) - {COPYRIGHT}\n")
 try:
     import magic, mimetypes
     import pyewf, pytsk3
@@ -39,21 +56,6 @@ try:
     import extract_msg
 except ImportError as erro:
     sys.exit(f"Falta uma dependência: {erro.name}. Consulte o topo do ficheiro.")
-
-BLOCO = 4 * 1024 * 1024          # tamanho de leitura (4 MiB)
-LIMITE_LINHAS = 200              # linhas máximas por tabela no relatório
-LIMITE_HASH = 100 * 1024 * 1024  # não calcular hash de ficheiros maiores
-ASSINATURAS = {".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".png": b"\x89PNG",
-               ".gif": b"GIF8", ".pdf": b"%PDF", ".zip": b"PK", ".docx": b"PK",
-               ".xlsx": b"PK", ".exe": b"MZ", ".dll": b"MZ"}
-EXECUTAVEIS = {".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr", ".msi"}
-CARIMBO = datetime.now().strftime("%Y%m%d_%H%M%S")
-UNIDADE_DATAS = "UTC"  # alterada para cada volume FAT/exFAT
-OPCOES = {}  # opções da linha de comando, partilhadas pelas funções
-EXTENSOES_METADADOS = {".jpg", ".jpeg", ".png", ".tif", ".heic", ".gif", ".pdf", ".doc", ".docx",
-                       ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".mp3", ".mp4", ".mov", ".avi",
-                       ".exe", ".dll", ".lnk", ".eml", ".msg", ".zip"}
-FALHAS = Counter()  # número de falhas por passo da análise
 
 
 def registar_falha(passo, caminho, erro):
@@ -944,7 +946,9 @@ def ambiente_de_analise():
     """Tudo o que é preciso para repetir a análise nas mesmas condições."""
     with open(os.path.abspath(__file__), "rb") as ficheiro:
         hash_script = hashlib.sha256(ficheiro.read()).hexdigest()
-    linhas = [("Comando executado", " ".join(sys.argv)),
+    linhas = [("Relatório Forense - ", COPYRIGHT),
+              ("Versão da aplicação", VERSAO),
+              ("Comando executado", " ".join(sys.argv)),
               ("SHA-256 do relatorio_forense.py", hash_script),
               ("Python", platform.python_version()),
               ("Sistema operativo", platform.platform()),
