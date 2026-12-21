@@ -1,4 +1,4 @@
-# relatorio_forense
+# Relatório Forense
 
 Aplicação de linha de comando, em Python, que gera automaticamente um **relatório forense preliminar** em `.docx` (editável) a partir de uma imagem de disco **E01**.
 
