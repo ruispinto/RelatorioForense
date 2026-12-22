@@ -12,7 +12,7 @@ Dependências: ler LEIA-ME.txt
 
 © Rui Pinto 2026
 """
-import argparse, csv, glob, hashlib, io, json, os, platform, re, shutil, sqlite3, subprocess, sys, tempfile, time, unicodedata
+import argparse, csv, glob, hashlib, html, io, json, os, platform, re, shutil, sqlite3, subprocess, sys, tempfile, time, unicodedata, urllib.parse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from importlib import metadata
@@ -26,8 +26,9 @@ ASSINATURAS = {".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".png": b"\x89
                ".xlsx": b"PK", ".exe": b"MZ", ".dll": b"MZ"}
 EXECUTAVEIS = {".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr", ".msi"}
 CARIMBO = datetime.now().strftime("%Y%m%d_%H%M%S")
-VERSAO = "v1.00-20261221"
-COPYRIGHT = "© Rui Pinto 2026"
+VERSAO = "v1.00-20261222"
+COPYRIGHT = "(c) Rui Pinto 2026"
+SCRIPT = os.path.abspath(__file__)  # caminho do script, guardado antes de mudar de pasta
 UNIDADE_DATAS = "UTC"  # alterada para cada volume FAT/exFAT
 OPCOES = {}  # opções da linha de comando, partilhadas pelas funções
 EXTENSOES_METADADOS = {".jpg", ".jpeg", ".png", ".tif", ".heic", ".gif", ".pdf", ".doc", ".docx",
@@ -944,7 +945,7 @@ def versao_exiftool():
 
 def ambiente_de_analise():
     """Tudo o que é preciso para repetir a análise nas mesmas condições."""
-    with open(os.path.abspath(__file__), "rb") as ficheiro:
+    with open(SCRIPT, "rb") as ficheiro:
         hash_script = hashlib.sha256(ficheiro.read()).hexdigest()
     linhas = [("Relatório Forense - ", COPYRIGHT),
               ("Versão da aplicação", VERSAO),
@@ -1275,6 +1276,68 @@ def capturar_stderr(passo):
                                 passo, len(linhas), " | ".join(linhas[:20]))
 
 
+DESCRICOES = {
+    "inventario": "Lista completa de ficheiros: caminho, tamanho, datas, estado (existente ou eliminado) e SHA-256 quando calculado.",
+    "cronologia": "Todas as datas de cada ficheiro (criado, modificado, alterado MFT, acedido, eliminado), da mais recente para a mais antiga.",
+    "eventos": "Eventos relevantes dos registos do Windows (inícios de sessão, serviços instalados, registos apagados, etc.).",
+    "utilizadores": "Ficheiros alterados em cada perfil de utilizador.",
+    "protegidos": "Ficheiros protegidos por palavra-passe (ZIP, 7z, RAR, Office, PDF).",
+    "mime": "Tipo MIME de cada ficheiro, detectado pelo conteúdo, e comparação com o esperado pela extensão.",
+    "metadados_sistema": "Metadados do sistema de ficheiros NTFS: datas $FILE_NAME, entrada MFT e fluxos de dados alternativos.",
+    "metadados_internos": "Metadados internos dos ficheiros (autor, máquina fotográfica, GPS, etc.), extraídos com o ExifTool.",
+    "proprietarios": "Proprietário (SID) de cada ficheiro em volumes NTFS.",
+    "urls_emails": "URLs e endereços de e-mail encontrados no conteúdo dos ficheiros.",
+    "urls_emails_bruto": "URLs e e-mails encontrados fora de ficheiros (espaço não alocado, slack, sobrescritos).",
+    "carving": "Ficheiros recuperados pelo PhotoRec, com tamanho e SHA-256.",
+}
+
+
+def descricao_csv(nome, carimbo):
+    return DESCRICOES.get(nome[:-len(f"_{carimbo}.csv")], "Dados da análise (CSV).")
+
+
+def gerar_indice(carimbo, nome_relatorio, nome_log, imagem, caso, examinador):
+    """Cria um índice HTML com a descrição e a ligação de cada ficheiro gerado."""
+    entradas = [(nome_relatorio, "Relatório forense preliminar, editável (Word)."),
+                (nome_log, "Registo da análise: ambiente, avisos e falhas.")]
+    entradas += [(f, descricao_csv(f, carimbo)) for f in sorted(glob.glob(f"*_{carimbo}.csv"))]
+    if os.path.isdir(f"carving_{carimbo}"):
+        entradas.append((f"carving_{carimbo}", "Pasta com os ficheiros recuperados pelo PhotoRec."))
+    for algoritmo in ("sha256", "sha512"):  # retire o que não utilizar
+        entradas.append((f"hashes_{carimbo}.{algoritmo}",
+                         f"Manifesto com os {algoritmo.upper()} do relatório, do log, do índice e dos CSV."))
+    linhas = "\n".join(
+        f'<tr><td><a href="{urllib.parse.quote(nome)}">{html.escape(nome)}</a></td>'
+        f'<td>{html.escape(descricao)}</td></tr>' for nome, descricao in entradas)
+    agora = datetime.now().astimezone()
+    pagina = """<!DOCTYPE html>
+<html lang="pt-PT"><head><meta charset="utf-8">
+<title>Ficheiros do relatório forense</title>
+<style>
+:root { color-scheme: light dark; }
+body { font-family: Segoe UI, Arial, sans-serif; margin: 2rem auto; max-width: 60rem; padding: 0 1rem; }
+table { border-collapse: collapse; width: 100%; }
+td, th { border: 1px solid #8886; padding: .5rem .7rem; text-align: left; vertical-align: top; }
+th { background: #8882; }
+</style></head><body>
+<h1>Ficheiros do relatório forense</h1>
+<p><b>Caso:</b> @@CASO@@<br><b>Examinador:</b> @@EXAMINADOR@@<br><b>Imagem:</b> @@IMAGEM@@<br>
+<b>Gerado em:</b> @@DATA@@</p>
+<table><tr><th>Ficheiro</th><th>Descrição</th></tr>
+@@LINHAS@@
+</table>
+<p>As ligações são relativas: mantenha todos os ficheiros na mesma pasta. Abra cópias dos CSV
+em modo de leitura, porque gravar um ficheiro altera o seu hash.</p>
+</body></html>"""
+    for marca, valor in (("@@CASO@@", caso or "(a preencher)"), ("@@EXAMINADOR@@", examinador or "(a preencher)"),
+                         ("@@IMAGEM@@", os.path.abspath(imagem)), ("@@DATA@@", f"{agora:%Y-%m-%d %H:%M:%S} (UTC{agora:%z})")):
+        pagina = pagina.replace(marca, html.escape(valor))
+    pagina = pagina.replace("@@LINHAS@@", linhas)
+    with open(f"indice_{carimbo}.html", "w", encoding="utf-8") as saida:
+        saida.write(pagina)
+    print(f"Índice dos ficheiros: indice_{carimbo}.html")
+
+
 def escrever_csv(nome, cabecalho, linhas):
     cabecalho = ajustar_cabecalhos(cabecalho, True)
     novo = not os.path.exists(nome)
@@ -1458,6 +1521,10 @@ def principal():
     inicio_total = time.monotonic()
     inicio = datetime.now()
     carimbo = CARIMBO
+    nome = os.path.abspath(nome)  # caminho absoluto, antes de mudar de pasta
+    pasta_saida = f"caso_{carimbo}"
+    os.makedirs(pasta_saida, exist_ok=True)
+    os.chdir(pasta_saida)
     nome_log = f"analise_{carimbo}.log"
     logging.basicConfig(filename=nome_log, encoding="utf-8", level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
@@ -1499,7 +1566,6 @@ def principal():
     tabela(documento, ["Algoritmo", "Calculado", "Guardado na E01", "Resultado"], hashes)
     if not completo:
         documento.add_paragraph("ATENÇÃO: não foi possível ler a imagem na totalidade.")
-
     # Partições (se não houver tabela, trata a imagem como um único volume)
     documento.add_heading("Partições", level=1)
     volumes = []
@@ -1579,12 +1645,19 @@ def principal():
                             "(até à gravação do relatório).")
     nome_relatorio = f"report_{carimbo}.docx"
     iniciar_passo("A gravar o relatorio e os manifestos de hashes")
+    documento.add_heading("Ficheiros gerados", level=1)
+    tabela(documento, ["Ficheiro", "Descrição"],
+           [(f, descricao_csv(f, carimbo)) for f in sorted(glob.glob(f"*_{carimbo}.csv"))]
+           + [(nome_log, "Registo da análise."),
+              (f"indice_{carimbo}.html", "Índice com ligações para todos os ficheiros.")])
     documento.save(nome_relatorio)
+    gerar_indice(carimbo, nome_relatorio, nome_log, nome, opcoes.caso, opcoes.examinador)
+    logging.shutdown()  # fecha o log antes de calcular o hash
+    ficheiros = [nome_relatorio, nome_log, f"indice_{carimbo}.html", *sorted(glob.glob(f"*_{carimbo}.csv"))]
     # Manifesto com o SHA-256 e SHA-512 do relatório e de todos os CSV desta execução
     nome_manifesto = f"hashes_{carimbo}"
     logging.info("Duração total da análise: %s", formatar_duracao(time.monotonic() - inicio_total))
     #ficheiros = [nome_relatorio, *sorted(glob.glob(f"*_{carimbo}.csv"))]
-    logging.shutdown()  # fecha o log antes de calcular o hash
     ficheiros = [nome_relatorio, nome_log, *sorted(glob.glob(f"*_{carimbo}.csv"))]
     for algoritmo in ("sha256", "sha512"):
         with open(f"{nome_manifesto}.{algoritmo}", "w", encoding="utf-8") as manifesto:
@@ -1598,6 +1671,7 @@ def principal():
     manipulador.close()
     print(f"Relatório: {nome_relatorio}\nInventário: {nome_csv}\nEventos: {nome_eventos}\nUtilizadores: {nome_utilizadores}\nProtegidos: {nome_protegidos}\n")
     print(f"Tempo total: {formatar_duracao(time.monotonic() - inicio_total)}")
+    print(f"Todos os ficheiros estão em: {os.getcwd()}")
 
 if __name__ == "__main__":
     principal()

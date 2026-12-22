@@ -1,8 +1,8 @@
-# relatorio_forense
+# Relatório Forense
 
 Aplicação de linha de comando, em Python, que gera automaticamente um **relatório forense preliminar** em `.docx` (editável) a partir de uma imagem de disco **E01**.
 
-**Versão:** `v1.00-20261221`
+**Versão:** `v1.00-20261222`
 
 > **Aviso:** o relatório é gerado automaticamente e é **preliminar**. Os resultados têm de ser validados pelo examinador, de preferência com uma segunda ferramenta (por exemplo, o Autopsy). Utilize a aplicação apenas em suportes que tenha autorização para analisar.
 
@@ -79,11 +79,12 @@ Get-ChildItem "C:\caminho\das\imagens\*.E01" | ForEach-Object { python relatorio
 
 ## Ficheiros gerados
 
-Todos os nomes incluem um carimbo `AAAAMMDD_HHMMSS`.
+Cada análise cria uma pasta `caso_AAAAMMDD_HHMMSS/` com todos os ficheiros abaixo, cujos nomes incluem o mesmo carimbo `AAAAMMDD_HHMMSS`. Para entregar um caso, basta copiar a pasta.
 
 | Ficheiro | Conteúdo |
 |---|---|
 | `report_<carimbo>.docx` | relatório editável |
+| `indice_<carimbo>.html` | índice com a descrição e a ligação de cada ficheiro |
 | `analise_<carimbo>.log` | avisos, falhas e ambiente de análise |
 | `hashes_<carimbo>.sha256` / `.sha512` | hashes do relatório, do log e dos CSV |
 | `inventario_`, `cronologia_`, `eventos_`, `utilizadores_`, `protegidos_`, `mime_`, `metadados_sistema_`, `metadados_internos_`, `proprietarios_`, `urls_emails_<carimbo>.csv` | dados completos, sem o limite de linhas do relatório |
@@ -107,7 +108,7 @@ Todos os nomes incluem um carimbo `AAAAMMDD_HHMMSS`.
 
 ## Licença
 
-© 2026 Rui Pinto. Este trabalho está licenciado sob a licença
+© 2026 [nome do autor]. Este trabalho está licenciado sob a licença
 [Creative Commons Atribuição-NãoComercial-SemDerivações 4.0 Internacional (CC BY-NC-ND 4.0)](https://creativecommons.org/licenses/by-nc-nd/4.0/).
 
 [![CC BY-NC-ND 4.0](https://licensebuttons.net/l/by-nc-nd/4.0/88x31.png)](https://creativecommons.org/licenses/by-nc-nd/4.0/)
