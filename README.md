@@ -70,6 +70,8 @@ Se não indicar a imagem, a aplicação pede o nome.
 | `--caso REF` | referência do caso |
 | `--carving` | recupera ficheiros com o PhotoRec (exige espaço em disco, pelo menos o dobro do suporte) |
 | `--pesquisa-imagem` | pesquisa URLs e e-mails em todo o volume (lenta) |
+| `--versao` | indica a versão da aplicação |
+
 
 Para várias imagens, em PowerShell:
 

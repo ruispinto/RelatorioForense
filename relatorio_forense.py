@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Gera um relatório forense em .docx a partir de uma imagem E01.
 
-Utilização:  python relatorio_forense.py [imagem.E01] [--carving] [--examinador NOME] [--caso REF]
+Utilização:  python relatorio_forense.py [imagem.E01] [--carving] [--examinador NOME] [--caso REF] [--pesquisa-imagem] [--versao]
 
 legenda:
 carving = processo de extracção de ficheiros e pastas, incluindo os eliminados
 examinador = nome do examinador que está a criar o relatório e a validar os dados
 caso = nome/número do caso referente à imagem analisada
+pesquisa-imagem = pesquisa urls e emails em toda a imagem (fica muito mais lento)
+versao = mostra a versão da aplicação
 
 Dependências: ler LEIA-ME.txt
 
@@ -26,7 +28,8 @@ ASSINATURAS = {".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".png": b"\x89
                ".xlsx": b"PK", ".exe": b"MZ", ".dll": b"MZ"}
 EXECUTAVEIS = {".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr", ".msi"}
 CARIMBO = datetime.now().strftime("%Y%m%d_%H%M%S")
-VERSAO = "v1.00-20261222"
+APLICACAO = "Relatório Forense"
+VERSAO = "v1.01-20261222"
 COPYRIGHT = "(c) Rui Pinto 2026"
 SCRIPT = os.path.abspath(__file__)  # caminho do script, guardado antes de mudar de pasta
 UNIDADE_DATAS = "UTC"  # alterada para cada volume FAT/exFAT
@@ -36,7 +39,7 @@ EXTENSOES_METADADOS = {".jpg", ".jpeg", ".png", ".tif", ".heic", ".gif", ".pdf",
                        ".exe", ".dll", ".lnk", ".eml", ".msg", ".zip"}
 FALHAS = Counter()  # número de falhas por passo da análise
 
-print(f"\nRelatório Forense ({VERSAO}) - {COPYRIGHT}\n")
+print(f"\n{APLICACAO} ({VERSAO}) - {COPYRIGHT}\n")
 try:
     import magic, mimetypes
     import pyewf, pytsk3
@@ -154,7 +157,7 @@ def percorrer(sistema):
                         pilha.append((caminho, entrada.as_directory()))
                 elif meta.type == pytsk3.TSK_FS_META_TYPE_REG:
                     yield entrada, caminho, meta, eliminado
-            except (IOError, RuntimeError):
+            except (IOError, RuntimeError) as erro:
                 registar_falha("percorrer", base, erro)
                 continue
 
@@ -180,7 +183,9 @@ def analisar_ficheiros(sistema):
     registos, discrepancias = [], []
     iniciar_passo("Inventario de ficheiros")
     for entrada, caminho, meta, eliminado in percorrer(sistema):
-        contador_progresso("Ficheiros encontrados", len(registos), caminho)
+        if registos and len(registos) % 10000 == 0:
+            logging.info("Inventário: %d ficheiros encontrados até agora (último: %s)",
+                         len(registos), caminho)
         extensao = os.path.splitext(caminho)[1].lower()
         registo = {"inode": meta.addr, "alterado": meta.ctime, "caminho": caminho, "tamanho": meta.size,
                    "extensao": extensao or "(sem)", "modificado": meta.mtime, "acedido": meta.atime,
@@ -204,11 +209,11 @@ def analisar_ficheiros(sistema):
                 discrepancias.append((caminho, ESPERADO.get(extensao, extensao),
                                       identificar_conteudo(cabecalho), cabecalho.hex(" "),
                                       registo["sha256"]))
-        except (IOError, RuntimeError):
+        except (IOError, RuntimeError) as erro:
             registar_falha("assinatura e hash", caminho, erro)
-            pass
-        print()
         registos.append(registo)
+        logging.info("Inventário concluído: %d ficheiros, %d eliminados, %d com assinatura divergente",
+                     len(registos), sum(1 for r in registos if r["eliminado"]), len(discrepancias))
     return registos, discrepancias
 
 
@@ -602,7 +607,7 @@ def analisar_proprietarios(sistema, registos, pasta, rotulo):
         descritores = ler_descritores(sistema)
         nomes = nomes_dos_sid(sistema, registos, pasta)
     except Exception as erro:
-        registar_falha("proprietarios", r["caminho"], erro)
+        registar_falha("proprietários", "volume", erro)
         return [], [f"Proprietários não obtidos: {erro}"]
     if not descritores:
         return [], ["Sem informação de proprietários (o volume não é NTFS 3.x)."]
@@ -1338,6 +1343,102 @@ em modo de leitura, porque gravar um ficheiro altera o seu hash.</p>
     print(f"Índice dos ficheiros: indice_{carimbo}.html")
 
 
+def verificar_ferramentas(carving):
+    """Avisa logo no início se falta algum programa externo."""
+    em_falta = []
+    if not shutil.which("exiftool"):
+        em_falta.append("ExifTool (metadados internos dos ficheiros)")
+    if carving and not (shutil.which("photorec_win") or shutil.which("photorec")):
+        em_falta.append("PhotoRec (opção --carving)")
+    for programa in em_falta:
+        print(f"AVISO: {programa} não encontrado; essa parte não será executada.")
+        logging.warning("Programa externo não encontrado: %s", programa)
+
+
+def hash_dos_segmentos(segmentos):
+    """SHA-256 de cada ficheiro da imagem (E01, E02, ...), com barra de progresso."""
+    linhas = []
+    for caminho in segmentos:
+        total = os.path.getsize(caminho)
+        resumo, lidos = hashlib.sha256(), 0
+        with open(caminho, "rb") as ficheiro:
+            while dados := ficheiro.read(BLOCO):
+                resumo.update(dados)
+                lidos += len(dados)
+                barra_progresso("Hash do ficheiro E01", lidos, total, os.path.basename(caminho))
+        fim_barra("Hash do ficheiro E01", total)
+        logging.info("SHA-256 de %s: %s", caminho, resumo.hexdigest())
+        linhas.append((os.path.basename(caminho), total, resumo.hexdigest()))
+    return linhas
+
+
+ALGORITMOS_POR_TAMANHO = {32: "MD5", 40: "SHA1", 64: "SHA256", 128: "SHA512"}
+
+
+def procurar_ficheiro_de_hashes(nome):
+    """Procura o .txt com o mesmo nome da imagem, na mesma pasta."""
+    pasta, ficheiro = os.path.split(nome)
+    alvos = {os.path.splitext(ficheiro)[0].lower() + ".txt", ficheiro.lower() + ".txt"}
+    for item in os.listdir(pasta or "."):
+        if item.lower() in alvos:
+            return os.path.join(pasta, item)
+    return None
+
+
+def ler_hashes_do_ficheiro(caminho):
+    """Extrai os hashes (MD5, SHA-1, SHA-256, SHA-512) de um ficheiro de texto."""
+    with open(caminho, "rb") as ficheiro:
+        bruto = ficheiro.read(1024 * 1024)
+    codificacao = "utf-16" if bruto[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
+    texto = bruto.decode(codificacao, "replace")
+    encontrados = {}
+    for achado in re.findall(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32,128}(?![0-9A-Fa-f])", texto):
+        algoritmo = ALGORITMOS_POR_TAMANHO.get(len(achado))
+        if algoritmo:
+            encontrados.setdefault(achado.lower(), algoritmo)
+    return encontrados
+
+
+def validar_com_ficheiro_de_hashes(documento, nome, hashes, hashes_segmentos, completo):
+    """Compara os hashes calculados com os do .txt que acompanha a imagem."""
+    documento.add_heading("Validação com o ficheiro de hashes da imagem", level=2)
+    caminho = procurar_ficheiro_de_hashes(nome)
+    if not caminho:
+        documento.add_paragraph("Não foi encontrado um ficheiro .txt com o mesmo nome da imagem.")
+        logging.info("Ficheiro de hashes da imagem: não encontrado")
+        return
+    with open(caminho, "rb") as ficheiro:
+        hash_do_txt = hashlib.sha256(ficheiro.read()).hexdigest()
+    conhecidos = ler_hashes_do_ficheiro(caminho)
+    calculados = {"MD5": {}, "SHA1": {}, "SHA256": {}}
+    for algoritmo, valor, _, _ in hashes:
+        calculados[algoritmo][valor.lower()] = "conteúdo da imagem"
+    for ficheiro, _, valor in hashes_segmentos:
+        calculados["SHA256"].setdefault(valor.lower(), f"ficheiro {ficheiro}")
+    linhas, resultado = [], {}
+    for valor, algoritmo in conhecidos.items():
+        if algoritmo not in calculados:
+            linhas.append((algoritmo, valor, "Não verificável (não calculado)"))
+            continue
+        origem = calculados[algoritmo].get(valor)
+        linhas.append((algoritmo, valor, f"CONFERE: {origem}" if origem else "Não coincide"))
+        resultado[algoritmo] = resultado.get(algoritmo, False) or bool(origem)
+    documento.add_paragraph(f"Ficheiro: {os.path.basename(caminho)} (SHA-256: {hash_do_txt})")
+    tabela(documento, ["Algoritmo", "Hash no ficheiro", "Resultado"], linhas)
+    falharam = [a for a, ok in resultado.items() if not ok]
+    if not completo:
+        veredicto = "A leitura da imagem ficou incompleta: esta validação não é fiável."
+    elif falharam:
+        veredicto = (f"ATENÇÃO: nenhum hash {', '.join(falharam)} do ficheiro coincide com o calculado. "
+                     "A imagem pode ter sido alterada ou o ficheiro de hashes referir-se a outra imagem.")
+    elif resultado:
+        veredicto = "Os hashes do ficheiro coincidem com os calculados: a imagem corresponde ao ficheiro de hashes."
+    else:
+        veredicto = "O ficheiro não contém hashes MD5, SHA-1 ou SHA-256 reconhecíveis."
+    documento.add_paragraph(veredicto)
+    logging.info("Ficheiro de hashes %s: %s", caminho, veredicto)
+
+
 def escrever_csv(nome, cabecalho, linhas):
     cabecalho = ajustar_cabecalhos(cabecalho, True)
     novo = not os.path.exists(nome)
@@ -1507,12 +1608,12 @@ def analisar_volume(documento, imagem, deslocamento, rotulo, csv_saida, csv_even
 def principal():
     analisador = argparse.ArgumentParser(description="Relatório forense automático de imagens E01.")
     analisador.add_argument("imagem", nargs="?", help="ficheiro .E01")
-    #analisador.add_argument("--examinador", default="(a preencher)")
     analisador.add_argument("--examinador", default="")
     analisador.add_argument("--caso", default="(a preencher)")
     analisador.add_argument("--carving", action="store_true", help="recuperar ficheiros com o PhotoRec")
     analisador.add_argument("--pesquisa-imagem", action="store_true",
                             help="pesquisar URLs e e-mails em todo o volume (lento)")
+    analisador.add_argument("--versao", action="version", version=f"{APLICACAO} {VERSAO}")
     opcoes = analisador.parse_args()
     OPCOES["pesquisa_imagem"] = opcoes.pesquisa_imagem
     nome = (opcoes.imagem or input("Nome da imagem (.E01): ")).strip().strip('"')
@@ -1529,6 +1630,7 @@ def principal():
     logging.basicConfig(filename=nome_log, encoding="utf-8", level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     logging.info("Início da análise: %s", " ".join(sys.argv))
+    verificar_ferramentas(opcoes.carving)
     segmentos = pyewf.glob(nome)
     manipulador = pyewf.handle()
     manipulador.open(segmentos)
@@ -1561,11 +1663,24 @@ def principal():
         logging.info("pacote %s==%s", pacote.metadata["Name"], pacote.version)
     documento.add_heading("Metadados da aquisição", level=1)
     tabela(documento, ["Campo", "Valor"], list(manipulador.get_header_values().items()))
+    # documento.add_heading("Integridade da prova", level=1)
+    # documento.add_heading("Ficheiros da imagem (E01)", level=2)
+    # hashes_segmentos = hash_dos_segmentos(segmentos)
+    # tabela(documento, ["Ficheiro", "Bytes", "SHA-256"], hashes_segmentos)
+    # validar_com_ficheiro_de_hashes(documento, nome, hashes, hashes_segmentos, completo)
+    # hashes, completo = verificar_integridade(manipulador)
+    # tabela(documento, ["Algoritmo", "Calculado", "Guardado na E01", "Resultado"], hashes)
+    # if not completo:
+    #     documento.add_paragraph("ATENÇÃO: não foi possível ler a imagem na totalidade.")
     documento.add_heading("Integridade da prova", level=1)
     hashes, completo = verificar_integridade(manipulador)
     tabela(documento, ["Algoritmo", "Calculado", "Guardado na E01", "Resultado"], hashes)
     if not completo:
         documento.add_paragraph("ATENÇÃO: não foi possível ler a imagem na totalidade.")
+    documento.add_heading("Ficheiros da imagem (E01)", level=2)
+    hashes_segmentos = hash_dos_segmentos(segmentos)
+    tabela(documento, ["Ficheiro", "Bytes", "SHA-256"], hashes_segmentos)
+    validar_com_ficheiro_de_hashes(documento, nome, hashes, hashes_segmentos, completo)
     # Partições (se não houver tabela, trata a imagem como um único volume)
     documento.add_heading("Partições", level=1)
     volumes = []
@@ -1625,16 +1740,15 @@ def principal():
                             f"e os eventos relevantes em {nome_eventos}.")
     documento.add_heading("Limitações", level=1)
     documento.add_paragraph(
-        "Análise automática: os resultados carecem de validação pelo examinador. Não inclui "
-        "carving, decifragem nem cópias sombra. Os registos de transacções "
-        "do Registo não são aplicados. Dos registos de eventos são analisados apenas os identificadores "
-        "mais relevantes de Security, System e RDP. O conteúdo de ficheiros eliminados pode ter sido reescrito.")
-    documento.add_paragraph(
-        "A atribuição de ficheiros a utilizadores baseia-se na pasta do perfil e não prova, "
-        "por si só, quem fez cada alteração.")
+        "Análise automática e preliminar: os resultados carecem de validação pelo examinador. "
+        "Não inclui cópias sombra, Prefetch, Amcache, $UsnJrnl, outros navegadores além do Chrome "
+        "e do Edge, correio PST/OST nem OCR, e não decifra volumes ou ficheiros protegidos. "
+        "O carving só é feito com a opção --carving. A atribuição de ficheiros a utilizadores "
+        "baseia-se na pasta do perfil e no proprietário, e não prova a autoria. Em volumes "
+        "FAT/exFAT as datas são horas locais do equipamento. Os registos de transacções do "
+        "Registo não são aplicados, e o conteúdo de ficheiros eliminados pode ter sido reescrito.")
     documento.add_heading("Conclusões do examinador", level=1)
     documento.add_paragraph("(a preencher)")
-    #documento.add_paragraph("Assinatura: ______________________    Data: ____/____/______")
     agora = datetime.now().astimezone()
     documento.add_paragraph("Relatório preliminar, gerado automaticamente e sujeito a "
                             "validação pelo examinador.")
@@ -1670,8 +1784,8 @@ def principal():
     print(f"Manifestos de hashes: {nome_manifesto}.sha256 e .sha512")
     manipulador.close()
     print(f"Relatório: {nome_relatorio}\nInventário: {nome_csv}\nEventos: {nome_eventos}\nUtilizadores: {nome_utilizadores}\nProtegidos: {nome_protegidos}\n")
-    print(f"Tempo total: {formatar_duracao(time.monotonic() - inicio_total)}")
-    print(f"Todos os ficheiros estão em: {os.getcwd()}")
+    print(f"Todos os ficheiros estão em: {os.getcwd()}\n")
+    print(f"Tempo total: {formatar_duracao(time.monotonic() - inicio_total)}\n")
 
 if __name__ == "__main__":
     principal()
