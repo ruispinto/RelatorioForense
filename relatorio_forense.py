@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Gera um relatório forense em .docx a partir de uma imagem E01.
 
-Utilização:  python relatorio_forense.py [imagem.E01] [--carving] [--examinador NOME] [--caso REF] [--pesquisa-imagem] [--versao]
+Utilização:  python relatorio_forense.py [imagem.E01] [--carving] [--examinador NOME] [--caso REF] [--pesquisa-imagem] [--versao] [--extrair-eliminados] [--destino CAMINHO]
 
-legenda:
+Legenda:
 carving = processo de extracção de ficheiros e pastas, incluindo os eliminados
 examinador = nome do examinador que está a criar o relatório e a validar os dados
 caso = nome/número do caso referente à imagem analisada
 pesquisa-imagem = pesquisa urls e emails em toda a imagem (fica muito mais lento)
 versao = mostra a versão da aplicação
+extrair-eliminados = extrai todos os ficheiros eliminados (que for possível extrair)
+destino = cria a pasta com o relatório/ficheiros/ficheiros eliminados no CAMINHO que indicar (ex. E:\casos)
 
 Dependências: ler LEIA-ME.txt
 
-© Rui Pinto 2026
+© Rui Pinto 2026 - Licença: CC BY-NC-ND 4.0
 """
 import argparse, csv, glob, hashlib, html, io, json, os, platform, re, shutil, sqlite3, subprocess, sys, tempfile, time, unicodedata, urllib.parse
 from collections import Counter
@@ -29,7 +31,7 @@ ASSINATURAS = {".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".png": b"\x89
 EXECUTAVEIS = {".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr", ".msi"}
 CARIMBO = datetime.now().strftime("%Y%m%d_%H%M%S")
 APLICACAO = "Relatório Forense"
-VERSAO = "v1.01-20261222"
+VERSAO = "v1.01.003-20261224"
 COPYRIGHT = "(c) Rui Pinto 2026"
 SCRIPT = os.path.abspath(__file__)  # caminho do script, guardado antes de mudar de pasta
 UNIDADE_DATAS = "UTC"  # alterada para cada volume FAT/exFAT
@@ -1294,6 +1296,7 @@ DESCRICOES = {
     "urls_emails": "URLs e endereços de e-mail encontrados no conteúdo dos ficheiros.",
     "urls_emails_bruto": "URLs e e-mails encontrados fora de ficheiros (espaço não alocado, slack, sobrescritos).",
     "carving": "Ficheiros recuperados pelo PhotoRec, com tamanho e SHA-256.",
+    "eliminados_extraidos": "Ficheiros eliminados extraídos: caminho original, ficheiro gravado, tamanho e SHA-256.",
 }
 
 
@@ -1308,6 +1311,8 @@ def gerar_indice(carimbo, nome_relatorio, nome_log, imagem, caso, examinador):
     entradas += [(f, descricao_csv(f, carimbo)) for f in sorted(glob.glob(f"*_{carimbo}.csv"))]
     if os.path.isdir(f"carving_{carimbo}"):
         entradas.append((f"carving_{carimbo}", "Pasta com os ficheiros recuperados pelo PhotoRec."))
+    if os.path.isdir(f"eliminados_{carimbo}"):
+        entradas.append((f"eliminados_{carimbo}", "Pasta com o conteúdo dos ficheiros eliminados extraídos."))
     for algoritmo in ("sha256", "sha512"):  # retire o que não utilizar
         entradas.append((f"hashes_{carimbo}.{algoritmo}",
                          f"Manifesto com os {algoritmo.upper()} do relatório, do log, do índice e dos CSV."))
@@ -1437,6 +1442,143 @@ def validar_com_ficheiro_de_hashes(documento, nome, hashes, hashes_segmentos, co
         veredicto = "O ficheiro não contém hashes MD5, SHA-1 ou SHA-256 reconhecíveis."
     documento.add_paragraph(veredicto)
     logging.info("Ficheiro de hashes %s: %s", caminho, veredicto)
+
+
+RESERVA_BASE = 512 * 1024 ** 2         # relatório, CSV, log e índice
+RESERVA_TEMPORARIOS = 2 * 1024 ** 3    # colmeias, ExifTool, etc.
+RESERVA_LIVRE = 512 * 1024 ** 2        # espaço mantido livre durante a extracção
+
+
+def formatar_tamanho(valor):
+    valor = float(valor)
+    for unidade in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if valor < 1024 or unidade == "TiB":
+            return f"{valor:.0f} B" if unidade == "B" else f"{valor:.1f} {unidade}"
+        valor /= 1024
+
+
+def unidade_de(caminho):
+    caminho = os.path.abspath(caminho)
+    return os.path.splitdrive(caminho)[0].lower() or os.stat(caminho).st_dev
+
+
+def verificar_espaco(tamanho_imagem, carving, extrair):
+    """Confirma que há espaço no disco de destino e no dos ficheiros temporários."""
+    destino, temporarios = os.getcwd(), tempfile.gettempdir()
+    pedidos = [("Relatório, CSV, log e índice", destino, RESERVA_BASE),
+               ("Ficheiros temporários", temporarios, RESERVA_TEMPORARIOS)]
+    if carving:
+        pedidos.append(("Carving (cópia em bruto e ficheiros recuperados)", destino, 2 * tamanho_imagem))
+    por_unidade = {}
+    for descricao, pasta, bytes_ in pedidos:
+        item = por_unidade.setdefault(unidade_de(pasta), {"pasta": pasta, "total": 0, "itens": []})
+        item["total"] += bytes_
+        item["itens"].append(f"{descricao}: {formatar_tamanho(bytes_)}")
+    suficiente = True
+    for item in por_unidade.values():
+        livre = shutil.disk_usage(item["pasta"]).free
+        print(f"  Espaço em {item['pasta']}: livre {formatar_tamanho(livre)}, "
+              f"necessário (estimativa) {formatar_tamanho(item['total'])}")
+        for linha in item["itens"]:
+            print(f"     - {linha}")
+        logging.info("Espaço em %s: livre %s, necessário %s (%s)", item["pasta"],
+                     formatar_tamanho(livre), formatar_tamanho(item["total"]), "; ".join(item["itens"]))
+        if livre < item["total"]:
+            suficiente = False
+            print("  AVISO: espaço insuficiente neste disco.")
+    if extrair:
+        print("  Nota: o espaço para --extrair-eliminados será verificado depois do inventário.")
+    return suficiente
+
+
+NOMES_RESERVADOS = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+                    *(f"LPT{i}" for i in range(1, 10))}
+
+
+def nome_seguro(parte):
+    """Torna um nome do volume analisado válido e inofensivo no disco de destino."""
+    parte = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", parte).rstrip(" .")
+    if parte in ("", ".", "..") or parte.split(".")[0].upper() in NOMES_RESERVADOS:
+        parte = "_" + parte
+    if len(parte) > 100:
+        base, extensao = os.path.splitext(parte)
+        parte = base[:100 - len(extensao)] + extensao
+    return parte
+
+
+def caminho_seguro(base, caminho_original, inode, usados):
+    partes = [nome_seguro(p) for p in caminho_original.split("/") if p]
+    destino = os.path.join(base, *partes)
+    if len(os.path.abspath(destino)) > 240:  # limite do Windows sem prefixo longo
+        destino = os.path.join(base, f"inode_{inode}{os.path.splitext(partes[-1])[1][:10]}")
+    if destino.lower() in usados:
+        raiz, extensao = os.path.splitext(destino)
+        destino = f"{raiz}__{inode}{extensao}"
+    usados.add(destino.lower())
+    return destino
+
+
+def extrair_eliminados(sistema, registos, rotulo):
+    """Grava o conteúdo dos ficheiros eliminados, mantendo o caminho original."""
+    iniciar_passo("Extracção de ficheiros eliminados")
+    base = os.path.join(f"eliminados_{CARIMBO}", nome_seguro(rotulo)[:40])
+    candidatos = sorted((r for r in registos if r["eliminado"] and r["tamanho"] > 0),
+                        key=lambda r: r["modificado"], reverse=True)
+    necessario = sum(r["tamanho"] for r in candidatos)
+    orcamento = max(shutil.disk_usage(".").free - RESERVA_LIVRE - OPCOES.get("reservar_carving", 0), 0)
+    if necessario > orcamento:
+        aviso = (f"Espaço insuficiente para extrair tudo: necessário {formatar_tamanho(necessario)}, "
+                 f"disponível {formatar_tamanho(orcamento)}. Serão extraídos primeiro os mais recentes.")
+        print(f"\n  AVISO: {aviso}")
+        logging.warning("[extracção de eliminados] %s", aviso)
+    usados, linhas, ocupado = set(), [], 0
+    for numero, r in enumerate(candidatos):
+        barra_progresso("Eliminados extraídos", numero, len(candidatos), r["caminho"])
+        destino = caminho_seguro(base, r["caminho"], r["inode"], usados)
+        sha, observacao, gravado = "-", "", False
+        if r["tamanho"] > LIMITE_FICHEIRO_GRANDE:
+            observacao = "Não extraído: ficheiro demasiado grande"
+        elif ocupado + r["tamanho"] > orcamento:
+            observacao = "Não extraído: espaço em disco insuficiente"
+        else:
+            try:
+                os.makedirs(os.path.dirname(destino), exist_ok=True)
+                objecto = sistema.open_meta(inode=r["inode"])
+                resumo, posicao, cabecalho = hashlib.sha256(), 0, b""
+                with open(destino, "wb") as saida:
+                    while posicao < r["tamanho"]:
+                        dados = objecto.read_random(posicao, min(BLOCO, r["tamanho"] - posicao))
+                        if not dados:
+                            break
+                        if posicao == 0:
+                            cabecalho = dados[:8]
+                        saida.write(dados)
+                        resumo.update(dados)
+                        posicao += len(dados)
+                ocupado += posicao
+                sha, gravado = resumo.hexdigest(), True
+                esperado = ASSINATURAS.get(r["extensao"])
+                if posicao < r["tamanho"]:
+                    observacao = f"Leitura incompleta: {posicao} de {r['tamanho']} bytes"
+                elif esperado and cabecalho and not cabecalho.startswith(esperado):
+                    observacao = "O conteúdo pode pertencer a outro ficheiro (assinatura não corresponde)"
+            except (IOError, RuntimeError, OSError) as erro:
+                registar_falha("extracção de eliminados", r["caminho"], erro)
+                observacao = f"Falha: {erro}"
+        linhas.append([rotulo, r["caminho"], destino, r["tamanho"], sha,
+                       formatar_data(r["modificado"]), observacao, gravado])
+    fim_barra("Eliminados extraídos", len(candidatos))
+    for linha in linhas:  # confirma que nada foi removido entretanto (antivírus)
+        if linha[7] and not os.path.exists(linha[2]):
+            linha[6] = "Removido depois de gravado (antivírus?)"
+            registar_falha("extracção de eliminados (removido)", linha[1], FileNotFoundError(linha[2]))
+    escrever_csv(f"eliminados_extraidos_{CARIMBO}.csv",
+                 ["Volume", "Caminho original", "Ficheiro extraído", "Bytes", "SHA-256",
+                  "Modificado (UTC)", "Observação"], [l[:7] for l in linhas])
+    extraidos = sum(1 for l in linhas if l[7])
+    return [(f"Ficheiros eliminados extraídos ({extraidos} de {len(candidatos)})",
+             ["Caminho original", "Bytes", "SHA-256", "Observação"],
+             [(l[1], l[3], l[4], l[6]) for l in linhas])]
 
 
 def escrever_csv(nome, cabecalho, linhas):
@@ -1592,6 +1734,8 @@ def analisar_volume(documento, imagem, deslocamento, rotulo, csv_saida, csv_even
     seccoes += procurar_urls_emails(sistema, registos, rotulo, conhecidos)
     if OPCOES.get("pesquisa_imagem"):
         seccoes += pesquisar_em_bruto(imagem, sistema, deslocamento, rotulo, conhecidos)
+    if OPCOES.get("extrair_eliminados"):
+        seccoes += extrair_eliminados(sistema, registos, rotulo)
     with capturar_stderr("proprietários"):
         seccoes_donos, avisos_donos = analisar_proprietarios(sistema, registos, pasta, rotulo)
     seccoes += seccoes_donos
@@ -1614,7 +1758,11 @@ def principal():
     analisador.add_argument("--pesquisa-imagem", action="store_true",
                             help="pesquisar URLs e e-mails em todo o volume (lento)")
     analisador.add_argument("--versao", action="version", version=f"{APLICACAO} {VERSAO}")
+    analisador.add_argument("--extrair-eliminados", action="store_true",
+                            help="extrair o conteúdo dos ficheiros eliminados")
+    analisador.add_argument("--destino", default=".", help="pasta onde criar a pasta do caso (pode ser noutro disco)")
     opcoes = analisador.parse_args()
+    OPCOES["extrair_eliminados"] = opcoes.extrair_eliminados
     OPCOES["pesquisa_imagem"] = opcoes.pesquisa_imagem
     nome = (opcoes.imagem or input("Nome da imagem (.E01): ")).strip().strip('"')
     if not os.path.isfile(nome):
@@ -1623,7 +1771,7 @@ def principal():
     inicio = datetime.now()
     carimbo = CARIMBO
     nome = os.path.abspath(nome)  # caminho absoluto, antes de mudar de pasta
-    pasta_saida = f"caso_{carimbo}"
+    pasta_saida = os.path.join(os.path.abspath(opcoes.destino), f"caso_{carimbo}")
     os.makedirs(pasta_saida, exist_ok=True)
     os.chdir(pasta_saida)
     nome_log = f"analise_{carimbo}.log"
@@ -1635,6 +1783,12 @@ def principal():
     manipulador = pyewf.handle()
     manipulador.open(segmentos)
     imagem = ImagemEWF(manipulador)
+    if not verificar_espaco(manipulador.get_media_size(), opcoes.carving, opcoes.extrair_eliminados):
+        resposta = input("  Continuar mesmo assim? [s/N] ") if sys.stdin.isatty() else "n"
+        if resposta.strip().lower() not in ("s", "sim"):
+            logging.error("Análise cancelada por falta de espaço em disco.")
+            sys.exit("Análise cancelada por falta de espaço em disco.")
+    OPCOES["reservar_carving"] = 2 * manipulador.get_media_size() if opcoes.carving else 0
     documento = Document()
     seccao = documento.sections[0]
     seccao.left_margin = Cm(1.5)
@@ -1663,15 +1817,6 @@ def principal():
         logging.info("pacote %s==%s", pacote.metadata["Name"], pacote.version)
     documento.add_heading("Metadados da aquisição", level=1)
     tabela(documento, ["Campo", "Valor"], list(manipulador.get_header_values().items()))
-    # documento.add_heading("Integridade da prova", level=1)
-    # documento.add_heading("Ficheiros da imagem (E01)", level=2)
-    # hashes_segmentos = hash_dos_segmentos(segmentos)
-    # tabela(documento, ["Ficheiro", "Bytes", "SHA-256"], hashes_segmentos)
-    # validar_com_ficheiro_de_hashes(documento, nome, hashes, hashes_segmentos, completo)
-    # hashes, completo = verificar_integridade(manipulador)
-    # tabela(documento, ["Algoritmo", "Calculado", "Guardado na E01", "Resultado"], hashes)
-    # if not completo:
-    #     documento.add_paragraph("ATENÇÃO: não foi possível ler a imagem na totalidade.")
     documento.add_heading("Integridade da prova", level=1)
     hashes, completo = verificar_integridade(manipulador)
     tabela(documento, ["Algoritmo", "Calculado", "Guardado na E01", "Resultado"], hashes)
